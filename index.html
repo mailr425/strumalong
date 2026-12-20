@@ -474,23 +474,32 @@ function decide(now){
     $('#hear').textContent=bs>.55?best:'?';$('#bN').style.width=(sc*100).toFixed(0)+'%';$('#bX').style.width=(sn*100).toFixed(0)+'%';diag()}
   if(!nx||(met.on&&(song.adv||'me')!=='me'))return;
   const el=(now-t0)/1000,sing=song.sing!==false,strummed=now-lastStrum<1200;
-  if(keyOf(cur.n)!==keyOf(nx.n)){
-    // two tests: the next chord matches better overall, or the notes that only the next chord has
-    // (the F in G7, say) have come in strongly while the ones only the current chord has have gone
-    const a=pcs(cur.n),b=pcs(nx.n),onlyN=b.filter(x=>!a.includes(x)),onlyC=a.filter(x=>!b.includes(x));
-    const mean=r=>r.length?r.reduce((s,x)=>s+chroma[x],0)/r.length:0;
-    let mx=0;for(const v of chroma)mx=Math.max(mx,v);
-    // notes only the next chord has must rise above where they've been sitting (overtones sit there all along)
-    const rise=onlyN.length?onlyN.reduce((s,x)=>s+chroma[x]-cBase[x],0)/onlyN.length/(mx||1):0;
-    const gone=onlyC.length?mean(onlyC)/(mx||1)<.45:true;
-    const win=sn-sc>margin()||(rise>.25+margin()&&gone&&sn>sc-.05);
-    for(let i=0;i<12;i++)cBase[i]=cBase[i]*.92+chroma[i]*.08;
-    if(win)streak++;else streak=Math.max(0,streak-1);
-    // with singing on, a recent strum confirms the change; a long, clear match also counts, so a missed strum can't stall it
-    if(streak>=3&&el>.3&&(!sing||strummed||streak>=12)){go(idx+1,'mic');return}
-    const n2=ev[idx+2];
-    if(n2&&keyOf(n2.n)!==keyOf(nx.n)){const s2=sim(chroma,tmpl(n2.n));if(s2-Math.max(sc,sn)>margin()*1.5)skip++;else skip=0;if(skip>=9&&(!sing||strummed))go(idx+2,'mic')}
-  }else if(now-lastStrum<150&&el>avg()*.75)go(idx+1,'mic');
+  let mx=0;for(const v of chroma)mx=Math.max(mx,v);mx=mx||1;
+  const mean=r=>r.length?r.reduce((s,x)=>s+chroma[x],0)/r.length:0;
+  // does it sound like you've moved from chord A to chord B? Two tests: B matches better overall, or the
+  // notes only B has (the F in G7, say) have risen while the notes only A has have gone
+  const moved=(A,B)=>{const a=pcs(A),b=pcs(B),onlyN=b.filter(x=>!a.includes(x)),onlyC=a.filter(x=>!b.includes(x));
+    const sa=sim(chroma,tmpl(A)),sb=sim(chroma,tmpl(B));
+    const rise=onlyN.length?onlyN.reduce((s,x)=>s+chroma[x]-cBase[x],0)/onlyN.length/mx:0;
+    const gone=onlyC.length?mean(onlyC)/mx<.45:true;
+    return sb-sa>margin()||(rise>.15+margin()*.6&&gone&&sb>sa-.05)};
+  const ok=k=>k>=3&&el>.3&&(!sing||strummed||k>=12);
+  const n2=ev[idx+2],same=keyOf(cur.n)===keyOf(nx.n);
+  if(!same){
+    if(moved(cur.n,nx.n))streak++;else streak=Math.max(0,streak-1);
+    // a chord you skipped past: the one after next is clearly what's sounding
+    if(n2&&keyOf(n2.n)!==keyOf(nx.n)&&sim(chroma,tmpl(n2.n))-Math.max(sc,sn)>margin()*1.5)skip++;else skip=0;
+  }else{
+    // the same chord twice in a row (end of one verse, start of the next): you can't hear that change,
+    // so treat it as one held chord and watch for the chord after it
+    streak=0;
+    if(n2&&keyOf(n2.n)!==keyOf(cur.n)&&moved(cur.n,n2.n))skip++;else skip=Math.max(0,skip-1);
+  }
+  for(let i=0;i<12;i++)cBase[i]=cBase[i]*.975+chroma[i]*.025;
+  if(ok(streak)){go(idx+1,'mic');return}
+  if(skip>=(same?3:9)&&ok(skip)){go(idx+2,'mic');return}
+  // still on the repeated chord after about its usual length: step the ball onto the repeat in time
+  if(same&&now-lastStrum<250&&el>chordDur()*.8)go(idx+1,'mic');
 }
 
 $('#msens').value=msens;
