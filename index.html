@@ -69,7 +69,8 @@ h2{font-size:clamp(26px,6vw,40px);line-height:1.05;margin:0;font-weight:800}
 .seg[data-e]{cursor:pointer}
 .seg .ch{position:absolute;top:0;left:0;font:700 .8em/1.4 'Archivo Narrow',sans-serif;color:var(--chord);white-space:nowrap}
 .cur .seg.done .tx{color:var(--chord)}
-.seg.on .ch{background:var(--ball);color:#141414;border-radius:6px;padding:0 5px;margin-left:-5px}
+.seg .ch.gh{opacity:.5;font-weight:600}
+.seg.here .ch{background:var(--ball);color:#141414;border-radius:6px;padding:0 5px;margin-left:-5px;opacity:1}
 .seg.on .tx{background:linear-gradient(90deg,var(--chord) var(--p,0%),var(--ink) var(--p,0%));-webkit-background-clip:text;background-clip:text;color:transparent}
 #ball{position:absolute;left:0;top:0;width:20px;height:20px;border-radius:50%;background:var(--ball);box-shadow:0 0 0 2px #141414,0 3px 6px rgba(0,0,0,.3);pointer-events:none;z-index:2;will-change:transform}
 .empty{color:var(--dim);font-size:18px}
@@ -91,6 +92,20 @@ h2{font-size:clamp(26px,6vw,40px);line-height:1.05;margin:0;font-weight:800}
 .bar em{display:block;height:100%;width:0;background:var(--chord);transition:width .1s}
 #micmsg{grid-column:1/-1;margin:0;font-size:15px}
 #diag{grid-column:1/-1;margin:0}
+.met{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px 14px;align-items:end;padding:14px 16px;border-radius:14px;background:var(--card);margin-bottom:14px}
+#mGo[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.bpm{display:flex;align-items:center;gap:6px}
+.bpm input{width:3.6em;min-height:44px;text-align:center;font:800 24px/1 Archivo,sans-serif;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+.bpm span{font-size:13px;color:var(--dim)}
+.bpm button{width:44px;padding:0;font-size:22px}
+#dots{display:flex;gap:8px;align-items:center;min-height:44px;flex-wrap:wrap}
+#dots i{width:16px;height:16px;border-radius:50%;background:var(--line)}
+#dots i:first-child{width:22px;height:22px}
+#dots i.on{background:var(--ball);box-shadow:0 0 0 2px #141414}
+.met label{display:grid;gap:4px;font-size:14px;color:var(--dim)}
+.met select{min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--bg);padding:0 8px;width:100%}
+#metmsg{grid-column:1/-1;margin:0}
+#metmsg:empty{display:none}
 details{border-top:1px solid var(--line);padding-block:12px 28px}
 summary{font-weight:700;cursor:pointer;min-height:44px;display:flex;align-items:center}
 .set{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-top:8px}
@@ -109,6 +124,16 @@ summary{font-weight:700;cursor:pointer;min-height:44px;display:flex;align-items:
 <button id="restart" type="button">Restart</button>
 <p class="status" id="status"></p>
 </div>
+<section class="met" aria-label="Metronome">
+<button id="mGo" type="button" aria-pressed="false">Start metronome</button>
+<div class="bpm"><button id="bDn" type="button" aria-label="Slower">−</button><input id="bpmV" type="number" inputmode="numeric" min="30" max="240" aria-label="Beats per minute"><span>BPM</span><button id="bUp" type="button" aria-label="Faster">+</button></div>
+<button id="tapT" type="button">Tap tempo</button>
+<div id="dots" aria-hidden="true"></div>
+<label>Beats per bar<select id="beats"><option>2</option><option>3</option><option>4</option><option>6</option></select></label>
+<label>Tempo<select id="tm"><option value="set">Stay at my setting</option><option value="follow">Follow my playing</option></select></label>
+<label>Ball moves on<select id="adv"><option value="me">My chord changes</option><option value="1">Every bar</option><option value="2">Every 2 bars</option></select></label>
+<p id="metmsg" class="note"></p>
+</section>
 <section class="mic" aria-live="polite">
 <div class="hear"><span>Hearing</span><strong id="hear">–</strong><span id="strum">strum</span></div>
 <div class="bar">Now <b id="nN"></b><i><em id="bN"></em></i></div>
@@ -154,7 +179,7 @@ const $=s=>document.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 /* ---------- sample song (public domain) ---------- */
-const DEMO={id:'demo',title:'Amazing Grace',artist:'Traditional (public domain), sample song',capo:0,tune:0,sens:5,sing:true,text:
+const DEMO={id:'demo',title:'Amazing Grace',artist:'Traditional (public domain), sample song',capo:0,tune:0,sens:5,sing:true,bpm:84,beats:3,tm:'set',adv:'me',text:
 `[Verse 1]
 [G]Amazing [G7]grace, how [C]sweet the [G]sound
 That saved a [Em]wretch like [D]me
@@ -245,10 +270,14 @@ function parse(text){
     lines.push({lyric:ln,chords:[],s:sec});
   }
   while(lines.length&&lines[lines.length-1].gap)lines.pop();
-  const ev=[];
+  // the chord in force carries on into the next line until the sheet names a new one:
+  // words before a line's first chord (or a line with no chords) are sung over the previous chord
+  const ev=[];let lastE=-1;
   lines.forEach((l,li)=>{if(!l.chords)return;
     if(l.chords.length){const last=l.chords[l.chords.length-1].pos;if(l.lyric.length<last)l.lyric=l.lyric.padEnd(last,' ')}
-    l.chords.forEach((c,ci)=>{c.e=ev.length;ev.push({li,ci,n:c.n})})});
+    const first=l.chords.length?l.chords[0].pos:l.lyric.length;
+    if(lastE>=0&&l.lyric.slice(0,first).trim())l.carry=lastE;
+    l.chords.forEach((c,ci)=>{c.e=ev.length;ev.push({li,ci,n:c.n});lastE=c.e})});
   const cm=text.match(/capo[^\d\n]{0,12}(\d{1,2})/i);
   const tune=/half[\s-]*step\s*down|\bEb\s+Ab\s+Db\b|\bD#\s+G#\s+C#\b/i.test(text)?-1:/whole[\s-]*step\s*down|\bD\s+G\s+C\s+F\s+A\s+D\b/i.test(text)?-2:0;
   return{lines,ev,capo:cm?+cm[1]:0,tune};
@@ -257,14 +286,21 @@ function parse(text){
 /* ---------- storage (this browser only) ---------- */
 const KEY='strumalong.v1';
 let songs=[];
-function load(){try{songs=JSON.parse(localStorage.getItem(KEY))||[]}catch(e){songs=[]}if(!Array.isArray(songs))songs=[];if(!songs.some(s=>s.id==='demo'))songs.unshift({...DEMO})}
+function load(){try{songs=JSON.parse(localStorage.getItem(KEY))||[]}catch(e){songs=[]}if(!Array.isArray(songs))songs=[];
+  songs=songs.filter(s=>s&&typeof s==='object').map(s=>s.id==='demo'?{...DEMO,...s,text:DEMO.text}:s);
+  if(!songs.some(s=>s.id==='demo'))songs.unshift({...DEMO})}
 function store(){try{localStorage.setItem(KEY,JSON.stringify(songs))}catch(e){}}
 
 /* ---------- state ---------- */
 const stage=$('#stage'),ball=document.createElement('div');ball.id='ball';
-let song=null,P={lines:[],ev:[]},idx=0,t0=performance.now(),durs=[],segEls=[],lnEls={},curSeg=null;
+let song=null,P={lines:[],ev:[]},idx=0,t0=performance.now(),durs=[],segEls=[],lnEls={};
+let parts=[],partLens=[],partTot=1,part=-1;
 let bx=0,by=0,hop=null,tx=0,ty=0,placed=false;
+const reduce=()=>matchMedia('(prefers-reduced-motion:reduce)').matches;
 const avg=()=>{if(!durs.length)return 2.4;const s=durs.slice().sort((a,b)=>a-b);return s[s.length>>1]};
+// how long the current chord is expected to last: metronome bars when it drives, else your own pace
+function chordDur(){const bar=met.beats*60/met.bpm,adv=song.adv||'me';
+  if(met.on&&adv!=='me')return bar*(+adv);if(durs.length>=2)return avg();if(met.on)return bar;return 2.4}
 const offset=()=>((+song.capo||0)+(+song.tune||0)+120)%12;
 
 function select(id,i){
@@ -274,7 +310,10 @@ function select(id,i){
   $('#ttl').textContent=song.title||'Untitled';
   $('#capo').value=song.capo|0;$('#tune').value=String(song.tune|0);$('#sens').value=song.sens||5;$('#sing').checked=song.sing!==false;
   $('#del').disabled=songs.length<2;
-  render();placed=false;t0=performance.now();update();
+  met.beats=[2,3,4,6].includes(+song.beats)?+song.beats:4;met.beat=0;$('#beats').value=String(met.beats);
+  setBpm(+song.bpm||80,true);$('#tm').value=song.tm||'set';$('#adv').value=song.adv||'me';drawDots();
+  if(met.on)met.bar=0;
+  render();placed=false;t0=performance.now();update();metMsg();
 }
 function meta(){
   const c=+song.capo|0,t=+song.tune|0;
@@ -286,41 +325,51 @@ function render(){
   stage.innerHTML=P.lines.map((l,li)=>{
     if(l.gap)return'<div class="gap"></div>';
     if(l.sec!=null)return`<div class="sec">${esc(l.sec)}</div>`;
-    if(!l.chords.length)return`<div class="ln" data-li="${li}">${esc(l.lyric)}</div>`;
+    const carry=t=>`<span class="seg" data-e="${l.carry}" style="--w:${P.ev[l.carry].n.length+3}ch"><b class="ch gh">(${esc(P.ev[l.carry].n)})</b><span class="tx">${esc(t)}</span></span>`;
+    if(!l.chords.length)return`<div class="ln" data-li="${li}">${l.carry!=null?carry(l.lyric):esc(l.lyric)}</div>`;
     const L=l.lyric,cs=l.chords;let h='';
-    if(cs[0].pos>0)h+=`<span class="seg"><span class="tx">${esc(L.slice(0,cs[0].pos))}</span></span>`;
+    if(cs[0].pos>0)h+=l.carry!=null?carry(L.slice(0,cs[0].pos)):`<span class="seg"><span class="tx">${esc(L.slice(0,cs[0].pos))}</span></span>`;
     cs.forEach((c,ci)=>{const t=L.slice(c.pos,ci+1<cs.length?cs[ci+1].pos:L.length);
       h+=`<span class="seg" data-e="${c.e}" style="--w:${c.n.length+1.2}ch"><b class="ch">${esc(c.n)}</b><span class="tx">${esc(t)}</span></span>`});
     return`<div class="ln" data-li="${li}">${h}</div>`;
   }).join('');
   stage.append(ball);
-  segEls=[];stage.querySelectorAll('.seg[data-e]').forEach(s=>segEls[+s.dataset.e]=s);
+  // each chord owns its own segment plus any carried-over words on later lines, in reading order
+  segEls=[];stage.querySelectorAll('.seg[data-e]').forEach(s=>(segEls[+s.dataset.e]||=[]).push(s));parts=[];part=-1;
   lnEls={};stage.querySelectorAll('.ln').forEach(l=>lnEls[l.dataset.li]=l);
 }
 function update(){
   if(!P.ev.length){$('#nowBox').innerHTML='';$('#nextBox').innerHTML='';$('#status').textContent='';return}
   const e=P.ev[idx],nx=P.ev[idx+1],cl=e.li;
-  for(const k in lnEls){const l=lnEls[k];l.classList.toggle('cur',+k===cl);l.classList.toggle('past',+k<cl)}
-  segEls.forEach((s,i)=>{s.classList.toggle('done',i<idx);s.classList.toggle('on',i===idx)});
-  if(curSeg)curSeg.style.removeProperty('--p');curSeg=segEls[idx];
+  for(const s of parts){s.style.removeProperty('--p');s.classList.remove('here')}
+  segEls.forEach((a,i)=>a&&a.forEach(s=>{s.classList.toggle('done',i<idx);s.classList.toggle('on',i===idx)}));
+  parts=segEls[idx]||[];partLens=parts.map(s=>Math.max(1,s.querySelector('.tx').textContent.trimEnd().length));
+  partTot=partLens.reduce((a,b)=>a+b,0)||1;part=-1;
   $('#nowBox').innerHTML=`<small>Play now</small><b>${esc(e.n)}</b>${diagram(e.n)}`;
   $('#nextBox').innerHTML=nx?`<small>Next</small><b>${esc(nx.n)}</b>${diagram(nx.n)}`:'<small>Next</small><b>End</b>';
   $('#nN').textContent=e.n;$('#nX').textContent=nx?nx.n:'–';
   $('#status').textContent=`Chord ${idx+1} of ${P.ev.length}${P.lines[cl].s?' · '+P.lines[cl].s:''}${nx?'':' · last chord'}`;
-  const le=lnEls[cl];if(le)stage.scrollTo({top:Math.max(0,le.offsetTop-stage.clientHeight*.3),behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'auto':'smooth'});
+  showPart(0);
+}
+// move the highlight, current line and ball to one piece of the current chord (its own words, or carried-over words)
+function showPart(k){
+  if(parts[part])parts[part].classList.remove('here');part=k;const s=parts[k];if(!s)return;s.classList.add('here');
+  const ln=s.closest('.ln'),cl=+ln.dataset.li;
+  for(const key in lnEls){const l=lnEls[key];l.classList.toggle('cur',+key===cl);l.classList.toggle('past',+key<cl)}
+  stage.scrollTo({top:Math.max(0,ln.offsetTop-stage.clientHeight*.3),behavior:reduce()?'auto':'smooth'});
   requestAnimationFrame(()=>aim(placed));
 }
 function aim(jump){
-  const s=segEls[idx];if(!s)return;const c=s.querySelector('.ch'),r=c.getBoundingClientRect(),sr=stage.getBoundingClientRect();
+  const s=parts[part];if(!s)return;const c=s.querySelector('.ch'),r=c.getBoundingClientRect(),sr=stage.getBoundingClientRect();
   tx=r.left-sr.left+stage.scrollLeft+r.width/2-10;ty=r.top-sr.top+stage.scrollTop-24;
-  if(jump&&!matchMedia('(prefers-reduced-motion:reduce)').matches)hop={x0:bx,y0:by,t:performance.now(),d:380,h:Math.min(70,30+Math.abs(tx-bx)*.12)};
+  if(jump&&!reduce())hop={x0:bx,y0:by,t:performance.now(),d:380,h:Math.min(70,30+Math.abs(tx-bx)*.12)};
   else{bx=tx;by=ty;hop=null}
   placed=true;
 }
 function go(i,src){
   if(!P.ev.length)return;
   i=Math.max(0,Math.min(P.ev.length-1,i));const now=performance.now();
-  if((src==='mic'||src==='tap')&&i===idx+1){const d=(now-t0)/1000;if(d>.4&&d<12){durs.push(d);if(durs.length>8)durs.shift()}}
+  if((src==='mic'||src==='tap')&&i===idx+1&&!(met.on&&(song.adv||'me')!=='me')){const d=(now-t0)/1000;if(d>.4&&d<12){durs.push(d);if(durs.length>8)durs.shift()}}
   if(i===idx&&src!=='jump')return;
   idx=i;t0=now;streak=0;skip=0;update();
 }
@@ -331,7 +380,12 @@ function frame(now){
   if(hop){const t=Math.min(1,(now-hop.t)/hop.d);bx=hop.x0+(tx-hop.x0)*t;by=hop.y0+(ty-hop.y0)*t-Math.sin(Math.PI*t)*hop.h;if(t>=1)hop=null}
   else{bx=tx;by=ty-Math.abs(Math.sin((now-t0)/260))*5}
   ball.style.transform=`translate(${bx.toFixed(1)}px,${by.toFixed(1)}px)`;
-  if(curSeg)curSeg.style.setProperty('--p',(Math.min(1,(now-t0)/(avg()*1000))*100).toFixed(1)+'%');
+  if(parts.length){
+    const p=Math.min(1,(now-t0)/(chordDur()*1000))*partTot;let acc=0,k=0;
+    for(let i=0;i<parts.length;i++){const L=partLens[i];parts[i].style.setProperty('--p',(Math.max(0,Math.min(1,(p-acc)/L))*100).toFixed(1)+'%');if(p>acc)k=i;acc+=L}
+    if(k!==part)showPart(k);
+  }
+  if(met.on)metFrame(now);
   if(listening&&(fr++&1)){try{analyse(now)}catch(err){stopMic();$('#micmsg').textContent='Listening stopped after an error: '+(err&&err.message)}}
   requestAnimationFrame(frame);
 }
@@ -375,9 +429,12 @@ function analyse(now){
   if(calib){calib.vals.push(rms);if(now-calib.t>1000){const v=calib.vals.sort((a,b)=>a-b);gate=Math.min(.03,Math.max(.002,(v[Math.floor(v.length*.25)]||0)*3));calib=null;$('#micmsg').textContent='Listening. Play the chord under the ball; the ball moves when you switch to the next one.'}return}
   an.getFloatFrequencyData(fq);const bw=ac.sampleRate/an.fftSize;
   // strum detector: sudden rise of bright, noisy energy (pick/strings), which a sung note rarely makes
-  let hi=0;for(let k=Math.floor(2000/bw),k1=Math.floor(6000/bw);k<k1;k++)hi+=Math.pow(10,fq[k]/20);
+  // the metronome's clicks are pure tones at 2000/2600 Hz: leave those out so clicks never count as strums
+  let hi=0;for(let k=Math.floor(1800/bw),k1=Math.floor(6000/bw);k<k1;k++){const f=k*bw;
+    if(met.on&&(Math.abs(f-2000)<90||Math.abs(f-2600)<90||Math.abs(f-4000)<120||Math.abs(f-5200)<120))continue;
+    hi+=Math.pow(10,fq[k]/20)}
   const flux=Math.max(0,hi-hiPrev);hiPrev=hi;hiSlow=hiSlow*.95+flux*.05;
-  if(rms>gate&&flux>hiSlow*3&&flux>1e-7&&now-lastStrum>150){lastStrum=now;strums++;const st=$('#strum');st.classList.add('hit');setTimeout(()=>st.classList.remove('hit'),160)}
+  if(rms>gate&&flux>hiSlow*3&&flux>1e-7&&now-lastStrum>150){lastStrum=now;strums++;followStrum(now);const st=$('#strum');st.classList.add('hit');setTimeout(()=>st.classList.remove('hit'),160)}
   slowE=slowE*.97+rms*.03;
   if(rms<gate){if(now-lastMeter>200){$('#hear').textContent='–';diag();lastMeter=now}return}
   const c=new Float32Array(12),k0=Math.ceil(70/bw),k1=Math.min(fq.length-2,Math.floor(1500/bw));
@@ -395,7 +452,7 @@ function decide(now){
   if(now-lastMeter>90){lastMeter=now;
     let best='',bs=0;for(const n of new Set(ev.map(e=>e.n))){const v=sim(chroma,tmpl(n));if(v>bs){bs=v;best=n}}
     $('#hear').textContent=bs>.55?best:'?';$('#bN').style.width=(sc*100).toFixed(0)+'%';$('#bX').style.width=(sn*100).toFixed(0)+'%';diag()}
-  if(!nx)return;
+  if(!nx||(met.on&&(song.adv||'me')!=='me'))return;
   const el=(now-t0)/1000,sing=song.sing!==false,strummed=now-lastStrum<500;
   if(keyOf(cur.n)!==keyOf(nx.n)){
     if(sn-sc>margin())streak++;else streak=Math.max(0,streak-1);
@@ -406,12 +463,69 @@ function decide(now){
   }else if(now-lastStrum<150&&el>avg()*.75)go(idx+1,'mic');
 }
 
+/* ---------- metronome ---------- */
+const met={on:false,bpm:80,beats:4,ctx:null,next:0,beat:0,timer:0,clicks:[],bar:0};
+let strumTimes=[];
+function drawDots(){$('#dots').innerHTML=Array.from({length:met.beats},()=>'<i></i>').join('')}
+function setBpm(v,auto){met.bpm=Math.max(30,Math.min(240,v));const r=Math.round(met.bpm),inp=$('#bpmV');
+  if(document.activeElement!==inp)inp.value=r;if(song&&song.bpm!==r){song.bpm=r;if(!auto)store()}}
+function metStart(){
+  try{if(!met.ctx)met.ctx=new(window.AudioContext||window.webkitAudioContext)();met.ctx.resume()}
+  catch(e){$('#metmsg').textContent='This browser can’t play the metronome.';return}
+  met.on=true;met.beat=0;met.bar=0;met.clicks=[];met.next=met.ctx.currentTime+.15;
+  clearInterval(met.timer);met.timer=setInterval(sched,25);sched();metUI();
+}
+function metStop(){met.on=false;clearInterval(met.timer);met.clicks=[];if(song&&song.tm==='follow')store();
+  for(const d of $('#dots').children)d.classList.remove('on');metUI()}
+function metUI(){const b=$('#mGo');b.setAttribute('aria-pressed',String(met.on));b.textContent=met.on?'Stop metronome':'Start metronome';metMsg()}
+function metMsg(){if(!song)return;const m=$('#metmsg'),adv=song.adv||'me',fol=song.tm==='follow';
+  m.textContent=fol&&!listening?'Turn on Listen so the tempo can follow your strumming.'
+    :!met.on?(adv!=='me'?'Start the metronome and the ball will move on the beat.':'')
+    :adv!=='me'?(met.bar<2?'Count-in bar: start playing on the next “1”.':`The ball moves every ${adv==='1'?'bar':'2 bars'}${fol?', following your tempo':''}.`)
+    :fol?'Following your strumming tempo.':''}
+// schedule clicks a little ahead on the audio clock so they stay steady
+function sched(){const c=met.ctx;if(!c||!met.on)return;
+  while(met.next<c.currentTime+.12){const acc=met.beat===0,t=met.next;
+    const o=c.createOscillator(),g=c.createGain();o.type='sine';o.frequency.value=acc?2600:2000;
+    g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(acc?.45:.28,t+.002);g.gain.exponentialRampToValueAtTime(.001,t+.04);
+    o.connect(g);g.connect(c.destination);o.start(t);o.stop(t+.05);
+    met.clicks.push({at:performance.now()+(t-c.currentTime+(c.outputLatency||0))*1000,b:met.beat,seen:false});
+    if(met.clicks.length>24)met.clicks.shift();
+    met.beat=(met.beat+1)%met.beats;met.next+=60/met.bpm}}
+function metFrame(now){
+  for(const c of met.clicks){if(c.seen||c.at>now)continue;c.seen=true;
+    const ds=$('#dots').children;for(let i=0;i<ds.length;i++)ds[i].classList.toggle('on',i===c.b);
+    if(c.b===0){met.bar++;const adv=song.adv||'me';
+      if(met.bar<=2)metMsg();
+      if(adv!=='me'){if(met.bar===2)t0=now;else if(met.bar>2&&(met.bar-2)%(+adv)===0)go(idx+1,'met')}}}
+}
+// "Follow my playing": tempo from the gaps between your strums, beat lined up with them
+function followStrum(s){
+  if(song.tm!=='follow')return;
+  strumTimes.push(s);if(strumTimes.length>16)strumTimes.shift();
+  const iv=[];for(let i=1;i<strumTimes.length;i++){const d=(strumTimes[i]-strumTimes[i-1])/1000;if(d>.18&&d<2.2)iv.push(d)}
+  if(iv.length>=4){iv.sort((a,b)=>a-b);let b=60/iv[iv.length>>1];while(b>160)b/=2;while(b<50)b*=2;setBpm(met.bpm*.75+b*.25,true)}
+  if(met.on&&met.ctx){const beat=60/met.bpm,sc=met.ctx.currentTime-(performance.now()-s)/1000-(met.ctx.outputLatency||0);
+    let e=sc-(met.next-beat);if(e>beat/2)e-=beat;if(Math.abs(e)<beat*.3)met.next+=e*.25}
+}
+
 /* ---------- controls ---------- */
+$('#mGo').onclick=()=>met.on?metStop():metStart();
+$('#bDn').onclick=()=>setBpm(Math.round(met.bpm)-1);
+$('#bUp').onclick=()=>setBpm(Math.round(met.bpm)+1);
+$('#bpmV').onchange=e=>{const v=+e.target.value;if(v>=30&&v<=240)setBpm(v);else e.target.value=Math.round(met.bpm)};
+$('#bpmV').onblur=e=>{e.target.value=Math.round(met.bpm)};
+let taps=[];
+$('#tapT').onclick=()=>{const n=performance.now();if(taps.length&&n-taps[taps.length-1]>2000)taps=[];taps.push(n);if(taps.length>6)taps.shift();
+  if(taps.length>=3){const iv=[];for(let i=1;i<taps.length;i++)iv.push(taps[i]-taps[i-1]);iv.sort((a,b)=>a-b);setBpm(60000/iv[iv.length>>1])}};
+$('#beats').onchange=e=>{song.beats=met.beats=+e.target.value;met.beat=0;drawDots();store()};
+$('#tm').onchange=e=>{song.tm=e.target.value;strumTimes=[];store();metMsg()};
+$('#adv').onchange=e=>{song.adv=e.target.value;if(met.on)met.bar=0;t0=performance.now();store();metMsg()};
 $('#pick').onchange=e=>select(e.target.value,0);
 $('#next').onclick=()=>go(idx+1,'tap');
 $('#prev').onclick=()=>go(idx-1,'jump');
-$('#restart').onclick=()=>{durs=[];go(0,'jump')};
-$('#listen').onclick=()=>listening?(stopMic(),$('#micmsg').textContent='Listening is off. Tap Next chord, press Space, or use a pedal.'):startMic();
+$('#restart').onclick=()=>{durs=[];if(met.on&&met.ctx){met.bar=0;met.beat=0;met.clicks=[];met.next=met.ctx.currentTime+.15;metMsg()}go(0,'jump')};
+$('#listen').onclick=async()=>{if(listening){stopMic();$('#micmsg').textContent='Listening is off. Tap Next chord, press Space, or use a pedal.'}else await startMic();metMsg()};
 stage.onclick=e=>{const s=e.target.closest('.seg[data-e]');if(s)go(+s.dataset.e,'jump')};
 addEventListener('keydown',e=>{
   if($('#dlg').open||/INPUT|TEXTAREA|SELECT/.test(e.target.tagName))return;
@@ -440,7 +554,7 @@ $('#form').onsubmit=e=>{e.preventDefault();const x=$('#fX').value;if(!x.trim()){
   const p=parse(x),t=$('#fT').value.trim()||'Untitled',a=$('#fA').value.trim();
   let s=editing&&songs.find(q=>q.id===editing);
   if(s){Object.assign(s,{title:t,artist:a,text:x})}
-  else{s={id:'s'+Date.now().toString(36),title:t,artist:a,text:x,capo:p.capo,tune:p.tune,sens:5,sing:true};songs.push(s)}
+  else{s={id:'s'+Date.now().toString(36),title:t,artist:a,text:x,capo:p.capo,tune:p.tune,sens:5,sing:true,bpm:72,beats:4,tm:'set',adv:'me'};songs.push(s)}
   store();dlg.close();select(s.id,0)};
 let armT;
 $('#del').onclick=()=>{const b=$('#del');
