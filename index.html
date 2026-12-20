@@ -97,6 +97,8 @@ h2{font-size:clamp(26px,6vw,40px);line-height:1.05;margin:0;font-weight:800}
 .lvl s{position:absolute;top:0;bottom:0;width:3px;left:0;background:var(--ball);box-shadow:0 0 0 1px #141414}
 .ms{display:grid;gap:4px;font-size:14px;color:var(--dim)}.ms input{width:100%;min-height:44px}
 #recal{align-self:end}
+.ms2{grid-column:1/-1;display:flex;align-items:center;gap:10px;font-size:15px;min-height:44px}.ms2 input{width:22px;height:22px}
+#ver{text-align:center;margin:0 0 24px}
 #diag{grid-column:1/-1;margin:0}
 .met{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px 14px;align-items:end;padding:14px 16px;border-radius:14px;background:var(--card);margin-bottom:14px}
 #mGo[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
@@ -142,9 +144,10 @@ summary{font-weight:700;cursor:pointer;min-height:44px;display:flex;align-items:
 </section>
 <section class="mic" aria-live="polite">
 <div class="hear"><span>Hearing</span><strong id="hear">–</strong><span id="strum">strum</span></div>
-<div class="lvl">Mic level <small>(yellow line = loud enough to count)</small><i><em id="lv"></em><s id="gt"></s></i></div>
+<div class="lvl">Mic level <small>(past the yellow line = it can hear you over the room)</small><i><em id="lv"></em><s id="gt"></s></i></div>
 <label class="ms">Mic sensitivity<input type="range" id="msens" min="1" max="10" step="1" value="5"></label>
 <button id="recal" type="button">Re-measure room</button>
+<label class="chk ms2"><input type="checkbox" id="agc"> Phone auto-boost (helps when the phone is across the room)</label>
 <div class="bar">Now <b id="nN"></b><i><em id="bN"></em></i></div>
 <div class="bar">Next <b id="nX"></b><i><em id="bX"></em></i></div>
 <p id="micmsg">Tap <b>Next chord</b>, press Space, or use a page-turn pedal at each change. Turn on <b>Listen</b> to have the ball follow your guitar.</p>
@@ -160,6 +163,7 @@ summary{font-weight:700;cursor:pointer;min-height:44px;display:flex;align-items:
 <p class="note">The ball follows your guitar, not your voice. With singing on, it only changes chord on a strum and won't let one loud sung note take over.</p>
 <div class="btns"><button id="edit" type="button">Edit chord sheet</button><button id="del" type="button">Delete song</button></div>
 </details>
+<p class="note" id="ver">Strumalong version 7 · Dec 20</p>
 </main>
 
 <style>
@@ -404,11 +408,14 @@ let listening=false,ac=null,an=null,stream=null,td,fq,chroma=new Float32Array(12
 let cBase=new Float32Array(12),wasQuiet=true;
 let hiPrev=0,hiSlow=0,lastStrum=-1e9,streak=0,skip=0,TC={},lastMeter=0,lastRms=0,strums=0;
 // mic sensitivity: how far above the room's own noise your playing must be (saved for this browser)
-let noiseBase=.0033,msens=5;try{msens=+localStorage.getItem('strumalong.msens')||5}catch(e){}
-function setGate(){gate=Math.min(.03,Math.max(.01/msens,noiseBase*15/msens))}
-const lvlPos=x=>Math.max(0,Math.min(1,(20*Math.log10(Math.max(x,1e-6))+70)/64));
-function level(rms){const ok=rms>gate,e=$('#lv');e.style.width=(lvlPos(rms)*100).toFixed(1)+'%';e.classList.toggle('ok',ok);$('#gt').style.left=`calc(${(lvlPos(gate)*100).toFixed(1)}% - 1px)`}
-function diag(){$('#diag').textContent=`Mic level ${Math.round(lastRms*1000)} (needs ${Math.round(gate*1000)}) · strums heard ${strums} · audio ${ac?ac.state:'off'}`}
+let noiseBase=.0033,msens=5,agc=true;try{msens=+localStorage.getItem('strumalong.msens')||5;agc=localStorage.getItem('strumalong.agc')!=='0'}catch(e){}
+// the line your playing must cross: a little above the room's own noise (2x at the middle setting)
+function setGate(){}
+// "above room noise": how far your playing stands above the room's own sound, in dB (a fan's steady hum doesn't count)
+let nfs=null,above=0;
+const need=()=>11-msens;   // 6 dB at the middle setting; slide up to hear quieter playing
+function level(){const pos=x=>Math.max(0,Math.min(1,x/30)),e=$('#lv');e.style.width=(pos(above)*100).toFixed(1)+'%';e.classList.toggle('ok',above>need());$('#gt').style.left=`calc(${(pos(need())*100).toFixed(1)}% - 1px)`}
+function diag(){$('#diag').textContent=`Above room noise ${above.toFixed(0)} dB (needs ${need()}) · strums heard ${strums} · audio ${ac?ac.state:'off'}`}
 function tmpl(n){const o=offset(),k=n+'|'+o;if(TC[k])return TC[k];const t=tones(n),v=new Float32Array(12);
   if(t){t.set.forEach(p=>v[(p+o)%12]=1);v[(t.root+o)%12]=1.4;v[(t.bass+o)%12]+=.3}return TC[k]=v}
 function pcs(n){const o=offset(),k='p'+n+'|'+o;if(TC[k])return TC[k];const t=tones(n);return TC[k]=t?t.set.map(p=>(p+o)%12):[]}
@@ -421,12 +428,14 @@ async function startMic(){
     // create and wake the audio engine inside the tap itself: phones keep it asleep otherwise
     ac=new(window.AudioContext||window.webkitAudioContext)();
     const woke=ac.resume();
-    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:agc}});
     await woke;if(ac.state!=='running')await ac.resume();
     an=ac.createAnalyser();an.fftSize=8192;an.smoothingTimeConstant=0;
-    ac.createMediaStreamSource(stream).connect(an);
+    // cut rumble below the low E string (fans, AC, traffic) so it can't raise the bar
+    const hp=ac.createBiquadFilter();hp.type='highpass';hp.frequency.value=70;
+    ac.createMediaStreamSource(stream).connect(hp);hp.connect(an);
     td=new Float32Array(an.fftSize);fq=new Float32Array(an.frequencyBinCount);
-    listening=true;strums=0;calib={t:performance.now(),vals:[]};
+    listening=true;strums=0;nfs=null;above=0;calib={t:performance.now()};
     $('#listen').setAttribute('aria-pressed','true');
     msg.textContent='Stay quiet for a second while it measures the room, then play the chord under the ball.';
     try{await navigator.wakeLock?.request('screen')}catch(e){}
@@ -439,29 +448,35 @@ async function startMic(){
 }
 function stopMic(){listening=false;try{stream?.getTracks().forEach(t=>t.stop())}catch(e){}try{ac?.close()}catch(e){}ac=an=stream=null;$('#listen').setAttribute('aria-pressed','false');$('#hear').textContent='–'}
 function analyse(now){
-  an.getFloatTimeDomainData(td);let s=0;for(let i=0;i<td.length;i+=4)s+=td[i]*td[i];const rms=Math.sqrt(s/(td.length/4));
-  lastRms=rms;
-  // room level: a low percentile, so strumming during the first second can't set the bar too high
-  level(rms);
-  if(calib){calib.vals.push(rms);if(now-calib.t>1000){const v=calib.vals.sort((a,b)=>a-b);noiseBase=v[Math.floor(v.length*.25)]||0;setGate();calib=null;$('#micmsg').textContent='Listening. Play the chord under the ball; the ball moves when you switch to the next one.'}return}
-  an.getFloatFrequencyData(fq);const bw=ac.sampleRate/an.fftSize;
-  // strum detector: sudden rise of bright, noisy energy (pick/strings), which a sung note rarely makes
-  // the metronome's clicks are pure tones at 2000/2600 Hz: leave those out so clicks never count as strums
-  let hi=0;for(let k=Math.floor(1800/bw),k1=Math.floor(6000/bw);k<k1;k++){const f=k*bw;
+  an.getFloatFrequencyData(fq);const bw=ac.sampleRate/an.fftSize,N=fq.length;
+  const k0=Math.ceil(70/bw),k1=Math.min(N-2,Math.floor(1500/bw)),h0=Math.floor(1800/bw),h1=Math.min(N-1,Math.floor(6000/bw));
+  for(let k=k0;k<h1;k++)if(!(fq[k]>-200))fq[k]=-200;
+  if(!nfs){nfs=new Float32Array(N).fill(-200);for(let k=k0;k<h1;k++)nfs[k]=fq[k]}
+  // learn the room's noise note by note: fast while measuring, then drop quickly in quieter moments and
+  // creep up only very slowly while you play, so steady fan/AC/hiss sound stops counting
+  for(let k=k0;k<h1;k++){const d=fq[k],n=nfs[k];nfs[k]=calib?n*.7+d*.3:d<n?n*.8+d*.2:n+.004}
+  // how far the music stands above that room noise
+  let ex=0,ns=0;for(let k=k0;k<k1;k++){const p=Math.pow(10,fq[k]/10),q=Math.pow(10,nfs[k]/10);ns+=q;if(p>q)ex+=p-q}
+  above=10*Math.log10(1+ex/(ns||1e-20));
+  level();
+  if(calib){if(now-calib.t>1000){calib=null;$('#micmsg').textContent='Listening. Play the chord under the ball; the ball moves when you switch to the next one.'}return}
+  const loud=above>need();
+  // strum detector: a sudden jump of bright, scratchy sound above the room (pick and strings), which a sung note rarely makes;
+  // the metronome's clicks are pure tones at 2000/2600 Hz, so those are left out and never count as strums
+  let hi=0;for(let k=h0;k<h1;k++){const f=k*bw;
     if(met.on&&(Math.abs(f-2000)<90||Math.abs(f-2600)<90||Math.abs(f-4000)<120||Math.abs(f-5200)<120))continue;
-    hi+=Math.pow(10,fq[k]/20)}
+    const p=Math.pow(10,fq[k]/10),q=Math.pow(10,nfs[k]/10);if(p>q)hi+=p-q}
   const flux=Math.max(0,hi-hiPrev);hiPrev=hi;hiSlow=hiSlow*.95+flux*.05;
-  if(rms>gate&&flux>hiSlow*3&&flux>1e-7&&now-lastStrum>150){lastStrum=now;strums++;followStrum(now);const st=$('#strum');st.classList.add('hit');setTimeout(()=>st.classList.remove('hit'),160)}
-  slowE=slowE*.97+rms*.03;
-  if(rms<gate){wasQuiet=true;if(now-lastMeter>200){$('#hear').textContent='–';diag();lastMeter=now}return}
-  const c=new Float32Array(12),k0=Math.ceil(70/bw),k1=Math.min(fq.length-2,Math.floor(1500/bw));
-  // keep every note within 50 dB of the loudest one, so a quiet guitar or a far-off phone still counts
-  let top=-200;for(let k=k0;k<k1;k++)if(fq[k]>top)top=fq[k];const floor=Math.max(top-50,-140);
-  for(let k=k0;k<k1;k++){const d=fq[k];if(d<floor||d<fq[k-1]||d<fq[k+1])continue;
+  if(loud&&flux>hiSlow*3&&flux>0&&now-lastStrum>150){lastStrum=now;strums++;followStrum(now);const st=$('#strum');st.classList.add('hit');setTimeout(()=>st.classList.remove('hit'),160)}
+  if(!loud){wasQuiet=true;if(now-lastMeter>200){$('#hear').textContent='–';diag();lastMeter=now}return}
+  // notes: peaks that stand clear of the room noise at their own pitch
+  const c=new Float32Array(12),clear=Math.max(3,need());
+  let top=-200;for(let k=k0;k<k1;k++)if(fq[k]>top)top=fq[k];const floor=top-50;
+  for(let k=k0;k<k1;k++){const d=fq[k];if(d<floor||d<nfs[k]+clear||d<fq[k-1]||d<fq[k+1])continue;
     const m=69+12*Math.log2(k*bw/440),n=Math.round(m),off=Math.abs(m-n);if(off>.4)continue;
     c[(n%12+12)%12]+=Math.pow(10,d/40)*(1-off)*(k*bw<220?1.5:1)}
   let mx=0;for(const v of c)mx=Math.max(mx,v);if(!mx)return;
-  if(song.sing!==false){const top=[...c].sort((a,b)=>b-a),cap=(top[1]+top[2])/2*1.3;if(cap>0)for(let i=0;i<12;i++)c[i]=Math.min(c[i],cap);mx=Math.max(...c)}
+  if(song.sing!==false){const t3=[...c].sort((a,b)=>b-a),cap=(t3[1]+t3[2])/2*1.3;if(cap>0)for(let i=0;i<12;i++)c[i]=Math.min(c[i],cap);mx=Math.max(...c)}
   for(let i=0;i<12;i++)chroma[i]=chroma[i]*.4+c[i]/mx*.6;
   if(wasQuiet){cBase.set(chroma);wasQuiet=false}
   decide(now);
@@ -482,7 +497,7 @@ function decide(now){
     const sa=sim(chroma,tmpl(A)),sb=sim(chroma,tmpl(B));
     const rise=onlyN.length?onlyN.reduce((s,x)=>s+chroma[x]-cBase[x],0)/onlyN.length/mx:0;
     const gone=onlyC.length?mean(onlyC)/mx<.45:true;
-    return sb-sa>margin()||(rise>.15+margin()*.6&&gone&&sb>sa-.05)};
+    return sb-sa>margin()||(el>.6&&rise>.15+margin()*.6&&gone&&sb>sa-.05)};
   const ok=k=>k>=3&&el>.3&&(!sing||strummed||k>=12);
   const n2=ev[idx+2],same=keyOf(cur.n)===keyOf(nx.n);
   if(!same){
@@ -495,7 +510,8 @@ function decide(now){
     streak=0;
     if(n2&&keyOf(n2.n)!==keyOf(cur.n)&&moved(cur.n,n2.n))skip++;else skip=Math.max(0,skip-1);
   }
-  for(let i=0;i<12;i++)cBase[i]=cBase[i]*.975+chroma[i]*.025;
+  // settle quickly onto a new chord's own sound, then follow it slowly
+  const r=el<.6?.25:.025;for(let i=0;i<12;i++)cBase[i]=cBase[i]*(1-r)+chroma[i]*r;
   if(ok(streak)){go(idx+1,'mic');return}
   if(skip>=(same?3:9)&&ok(skip)){go(idx+2,'mic');return}
   // still on the repeated chord after about its usual length: step the ball onto the repeat in time
@@ -503,9 +519,12 @@ function decide(now){
 }
 
 $('#msens').value=msens;
+$('#agc').checked=agc;
+$('#agc').onchange=async e=>{agc=e.target.checked;try{localStorage.setItem('strumalong.agc',agc?'1':'0')}catch(err){}
+  if(listening){stopMic();await startMic();metMsg()}};
 $('#msens').oninput=e=>{msens=+e.target.value;setGate();try{localStorage.setItem('strumalong.msens',msens)}catch(err){}};
 $('#recal').onclick=()=>{if(!listening){$('#micmsg').textContent='Turn on Listen first, then re-measure the room.';return}
-  calib={t:performance.now(),vals:[]};$('#micmsg').textContent='Stay quiet for a second while it measures the room…'};
+  calib={t:performance.now()};$('#micmsg').textContent='Stay quiet for a second while it measures the room…'};
 
 /* ---------- metronome ---------- */
 const met={on:false,bpm:80,beats:4,ctx:null,next:0,beat:0,timer:0,clicks:[],bar:0};
