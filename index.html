@@ -90,6 +90,7 @@ h2{font-size:clamp(26px,6vw,40px);line-height:1.05;margin:0;font-weight:800}
 .bar{font-size:14px}.bar i{display:block;height:10px;border-radius:5px;background:var(--line);overflow:hidden;margin-top:4px}
 .bar em{display:block;height:100%;width:0;background:var(--chord);transition:width .1s}
 #micmsg{grid-column:1/-1;margin:0;font-size:15px}
+#diag{grid-column:1/-1;margin:0}
 details{border-top:1px solid var(--line);padding-block:12px 28px}
 summary{font-weight:700;cursor:pointer;min-height:44px;display:flex;align-items:center}
 .set{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-top:8px}
@@ -113,6 +114,7 @@ summary{font-weight:700;cursor:pointer;min-height:44px;display:flex;align-items:
 <div class="bar">Now <b id="nN"></b><i><em id="bN"></em></i></div>
 <div class="bar">Next <b id="nX"></b><i><em id="bX"></em></i></div>
 <p id="micmsg">Tap <b>Next chord</b>, press Space, or use a page-turn pedal at each change. Turn on <b>Listen</b> to have the ball follow your guitar.</p>
+<p id="diag" class="note"></p>
 </section>
 <details id="set"><summary>Song settings</summary>
 <div class="set">
@@ -330,13 +332,14 @@ function frame(now){
   else{bx=tx;by=ty-Math.abs(Math.sin((now-t0)/260))*5}
   ball.style.transform=`translate(${bx.toFixed(1)}px,${by.toFixed(1)}px)`;
   if(curSeg)curSeg.style.setProperty('--p',(Math.min(1,(now-t0)/(avg()*1000))*100).toFixed(1)+'%');
-  if(listening&&(fr++&1))analyse(now);
+  if(listening&&(fr++&1)){try{analyse(now)}catch(err){stopMic();$('#micmsg').textContent='Listening stopped after an error: '+(err&&err.message)}}
   requestAnimationFrame(frame);
 }
 
 /* ---------- listening engine ---------- */
 let listening=false,ac=null,an=null,stream=null,td,fq,chroma=new Float32Array(12),slowE=0,gate=.01,calib=null;
-let hiPrev=0,hiSlow=0,lastStrum=-1e9,streak=0,skip=0,TC={},lastMeter=0;
+let hiPrev=0,hiSlow=0,lastStrum=-1e9,streak=0,skip=0,TC={},lastMeter=0,lastRms=0,strums=0;
+function diag(){$('#diag').textContent=`Mic level ${Math.round(lastRms*1000)} (needs ${Math.round(gate*1000)}) · strums heard ${strums} · audio ${ac?ac.state:'off'}`}
 function tmpl(n){const o=offset(),k=n+'|'+o;if(TC[k])return TC[k];const t=tones(n),v=new Float32Array(12);
   if(t){t.set.forEach(p=>v[(p+o)%12]=1);v[(t.root+o)%12]=1.4;v[(t.bass+o)%12]+=.3}return TC[k]=v}
 function sim(a,b){let d=0,x=0,y=0;for(let i=0;i<12;i++){d+=a[i]*b[i];x+=a[i]*a[i];y+=b[i]*b[i]}return x&&y?d/Math.sqrt(x*y):0}
@@ -344,32 +347,39 @@ const margin=()=>.2-(+song.sens||5)*.017;
 async function startMic(){
   const msg=$('#micmsg');
   try{
-    if(!navigator.mediaDevices?.getUserMedia)throw new Error('none');
-    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    if(!navigator.mediaDevices?.getUserMedia)throw Object.assign(new Error('no microphone access in this browser'),{name:'NoMic'});
+    // create and wake the audio engine inside the tap itself: phones keep it asleep otherwise
     ac=new(window.AudioContext||window.webkitAudioContext)();
+    const woke=ac.resume();
+    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    await woke;if(ac.state!=='running')await ac.resume();
     an=ac.createAnalyser();an.fftSize=8192;an.smoothingTimeConstant=0;
     ac.createMediaStreamSource(stream).connect(an);
     td=new Float32Array(an.fftSize);fq=new Float32Array(an.frequencyBinCount);
-    listening=true;calib={t:performance.now(),sum:0,n:0};
+    listening=true;strums=0;calib={t:performance.now(),vals:[]};
     $('#listen').setAttribute('aria-pressed','true');
     msg.textContent='Stay quiet for a second while it measures the room, then play the chord under the ball.';
     try{await navigator.wakeLock?.request('screen')}catch(e){}
   }catch(e){
     stopMic();
-    msg.innerHTML='The microphone is switched off inside this Claude preview, so Listen can’t start here. For now, tap <b>Next chord</b>, press Space, or use a page-turn pedal. The same page hosted at your own https address (for example GitHub Pages) can listen.';
+    msg.innerHTML=e&&e.name==='NotAllowedError'
+      ?'The microphone was blocked. Allow it for this site in your browser’s settings, then tap <b>Listen</b> again. (Inside the Claude preview the microphone is always off; use the GitHub Pages address.)'
+      :'Couldn’t start the microphone ('+esc((e&&(e.name+': '+e.message))||'unknown error')+'). For now, tap <b>Next chord</b>, press Space, or use a page-turn pedal.';
   }
 }
 function stopMic(){listening=false;try{stream?.getTracks().forEach(t=>t.stop())}catch(e){}try{ac?.close()}catch(e){}ac=an=stream=null;$('#listen').setAttribute('aria-pressed','false');$('#hear').textContent='–'}
 function analyse(now){
   an.getFloatTimeDomainData(td);let s=0;for(let i=0;i<td.length;i+=4)s+=td[i]*td[i];const rms=Math.sqrt(s/(td.length/4));
-  if(calib){calib.sum+=rms;calib.n++;if(now-calib.t>1000){gate=Math.max(.004,calib.sum/calib.n*2.5);calib=null;$('#micmsg').textContent='Listening. Play the chord under the ball; the ball moves when you switch to the next one.'}return}
+  lastRms=rms;
+  // room level: a low percentile, so strumming during the first second can't set the bar too high
+  if(calib){calib.vals.push(rms);if(now-calib.t>1000){const v=calib.vals.sort((a,b)=>a-b);gate=Math.min(.03,Math.max(.002,(v[Math.floor(v.length*.25)]||0)*3));calib=null;$('#micmsg').textContent='Listening. Play the chord under the ball; the ball moves when you switch to the next one.'}return}
   an.getFloatFrequencyData(fq);const bw=ac.sampleRate/an.fftSize;
   // strum detector: sudden rise of bright, noisy energy (pick/strings), which a sung note rarely makes
   let hi=0;for(let k=Math.floor(2000/bw),k1=Math.floor(6000/bw);k<k1;k++)hi+=Math.pow(10,fq[k]/20);
   const flux=Math.max(0,hi-hiPrev);hiPrev=hi;hiSlow=hiSlow*.95+flux*.05;
-  if(rms>gate&&flux>hiSlow*4&&flux>1e-4&&now-lastStrum>150){lastStrum=now;const st=$('#strum');st.classList.add('hit');setTimeout(()=>st.classList.remove('hit'),160)}
+  if(rms>gate&&flux>hiSlow*3&&flux>1e-7&&now-lastStrum>150){lastStrum=now;strums++;const st=$('#strum');st.classList.add('hit');setTimeout(()=>st.classList.remove('hit'),160)}
   slowE=slowE*.97+rms*.03;
-  if(rms<gate){if(now-lastMeter>200){$('#hear').textContent='–';lastMeter=now}return}
+  if(rms<gate){if(now-lastMeter>200){$('#hear').textContent='–';diag();lastMeter=now}return}
   const c=new Float32Array(12),k0=Math.ceil(70/bw),k1=Math.min(fq.length-2,Math.floor(1500/bw));
   for(let k=k0;k<k1;k++){const d=fq[k];if(d<-85||d<fq[k-1]||d<fq[k+1])continue;
     const m=69+12*Math.log2(k*bw/440),n=Math.round(m),off=Math.abs(m-n);if(off>.4)continue;
@@ -384,12 +394,13 @@ function decide(now){
   const sc=sim(chroma,tmpl(cur.n)),sn=nx?sim(chroma,tmpl(nx.n)):0;
   if(now-lastMeter>90){lastMeter=now;
     let best='',bs=0;for(const n of new Set(ev.map(e=>e.n))){const v=sim(chroma,tmpl(n));if(v>bs){bs=v;best=n}}
-    $('#hear').textContent=bs>.55?best:'?';$('#bN').style.width=(sc*100).toFixed(0)+'%';$('#bX').style.width=(sn*100).toFixed(0)+'%'}
+    $('#hear').textContent=bs>.55?best:'?';$('#bN').style.width=(sc*100).toFixed(0)+'%';$('#bX').style.width=(sn*100).toFixed(0)+'%';diag()}
   if(!nx)return;
   const el=(now-t0)/1000,sing=song.sing!==false,strummed=now-lastStrum<500;
   if(keyOf(cur.n)!==keyOf(nx.n)){
     if(sn-sc>margin())streak++;else streak=Math.max(0,streak-1);
-    if(streak>=(sing?5:4)&&el>.3&&(!sing||strummed)){go(idx+1,'mic');return}
+    // with singing on, a strum confirms the change; a long, clear match also counts, so a missed strum can't stall it
+    if(streak>=(sing?5:4)&&el>.3&&(!sing||strummed||streak>=14)){go(idx+1,'mic');return}
     const n2=ev[idx+2];
     if(n2&&keyOf(n2.n)!==keyOf(nx.n)){const s2=sim(chroma,tmpl(n2.n));if(s2-Math.max(sc,sn)>margin()*1.5)skip++;else skip=0;if(skip>=9&&(!sing||strummed))go(idx+2,'mic')}
   }else if(now-lastStrum<150&&el>avg()*.75)go(idx+1,'mic');
